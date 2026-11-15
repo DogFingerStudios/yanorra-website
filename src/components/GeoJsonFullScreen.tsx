@@ -947,6 +947,7 @@ const GeoJsonFullScreen = (
     {
         return parseMapViewFromUrl(initialCenter, initialZoom, minZoom, maxZoom)
     })
+
     const [cachedInitialView] = useState<MapViewState>(() =>
     {
         return {
@@ -958,8 +959,7 @@ const GeoJsonFullScreen = (
     const [entries, setEntries] = useState<GeoJsonEntry[]>([])
     const [loadError, setLoadError] = useState('')
     const [loadedLayerCount, setLoadedLayerCount] = useState(0)
-    const [isLoadingMapData, setIsLoadingMapData] = useState(false)
-    const [loadingLayerIds, setLoadingLayerIds] = useState<Set<string>>(new Set())
+    const [isLoadingMapData, setIsLoadingMapData] = useState(GEOJSON_FILES.length > 0)
     const [isEarthLayerVisible, setIsEarthLayerVisible] = useState(false)
     const [currentZoom, setCurrentZoom] = useState(initialView.zoom)
     const [coords, setCoords] = useState<[number, number]>(initialView.center)
@@ -1043,6 +1043,7 @@ const GeoJsonFullScreen = (
 
             if (currentGroup.id === layerId) 
             {
+                // Create a temporary object for the modified group
                 const updatedGroup = 
                 {
                     ...currentGroup,
@@ -1059,123 +1060,17 @@ const GeoJsonFullScreen = (
                     }
                 }
                 
+                // Push the modified group into our temporary array
                 temporaryGroups.push(updatedGroup);
             } 
             else 
             {
+                // Push the untouched group into our temporary array
                 temporaryGroups.push(currentGroup);
             }
         }
 
         setToggleGroups(temporaryGroups);
-
-        if (isChecked)
-        {
-            loadLayerGroup(layerId)
-        }
-    }
-
-    const loadLayerGroup = (groupId: string) =>
-    {
-        const group = toggleGroups.find(g => g.id === groupId)
-        if (!group)
-        {
-            return
-        }
-
-        const layersToLoad = group.layerIds.filter(layerId =>
-        {
-            const alreadyLoaded = entries.some(entry => getGeoJsonLayerId(entry.options) === layerId)
-            const isCurrentlyLoading = loadingLayerIds.has(layerId)
-            return !alreadyLoaded && !isCurrentlyLoading
-        })
-
-        if (layersToLoad.length === 0)
-        {
-            return
-        }
-
-        setIsLoadingMapData(true)
-        setLoadingLayerIds(prev => new Set([...prev, ...layersToLoad]))
-
-        const filesToLoad = GEOJSON_FILES.filter(file =>
-            layersToLoad.includes(getGeoJsonLayerId(file))
-        )
-
-        Promise.all(
-            filesToLoad.map(async (filePath) =>
-            {
-                if (!(filePath.srcFile in geoJsonObjectMap))
-                {
-                    geoJsonObjectMap[filePath.srcFile] = (async () => {
-                        const fetchStart = performance.now()
-                        const response = await fetch(filePath.srcFile)
-                        const fetchEnd = performance.now()
-                        console.log(`Fetched ${filePath.srcFile} in ${(fetchEnd - fetchStart).toFixed(2)} ms`)
-
-                        if (!response.ok)
-                        {
-                            delete geoJsonObjectMap[filePath.srcFile];
-                            throw new Error(`Unable to load ${filePath.srcFile} (${response.status})`)
-                        }
-                        const arrayBuffer = await response.arrayBuffer();
-                        const decoder = new TextDecoder('utf-8');
-                        const flatString = decoder.decode(arrayBuffer);
-
-                        const parseStart = performance.now()
-                        const payload = JSON.parse(flatString) as GeoJSON.GeoJsonObject
-                        const parseEnd = performance.now()
-                        console.log(`Parsed ${filePath.srcFile} in ${(parseEnd - parseStart).toFixed(2)} ms`)
-
-                        return payload
-                    })();
-                }
-
-                const payload = await geoJsonObjectMap[filePath.srcFile];
-
-                return {
-                    id: getGeoJsonLayerId(filePath),
-                    data: payload,
-                    options: { ...filePath },
-                }
-            })
-        )
-            .then((newEntries) =>
-            {
-                setEntries(prev =>
-                {
-                    const existingIds = new Set(prev.map(e => e.id))
-                    const entriesToAdd = newEntries.filter(e => !existingIds.has(e.id))
-                    return [...prev, ...entriesToAdd]
-                })
-
-                setLoadingLayerIds(prev =>
-                {
-                    const next = new Set(prev)
-                    layersToLoad.forEach(id => next.delete(id))
-                    return next
-                })
-
-                if (loadingLayerIds.size === layersToLoad.length)
-                {
-                    setIsLoadingMapData(false)
-                }
-            })
-            .catch((error: unknown) =>
-            {
-                console.error('Error loading layer group:', error)
-                setLoadingLayerIds(prev =>
-                {
-                    const next = new Set(prev)
-                    layersToLoad.forEach(id => next.delete(id))
-                    return next
-                })
-
-                if (error instanceof Error)
-                {
-                    setLoadError(error.message)
-                }
-            })
     }
 
     const navigateTo = (path: string) =>
@@ -1246,20 +1141,20 @@ const GeoJsonFullScreen = (
     }
 
     const geoJsonObjectMap: { [key: string]: Promise<GeoJSON.GeoJsonObject> } = {};
-    
     useEffect(() =>
     {
         let isMounted = true
         let completedLayers = 0
 
-        const baseLayerFiles = GEOJSON_FILES.filter(file => file.baseLayer)
         const loadGeoJsonFiles = async () =>
         {
             const loadedEntries = await Promise.all(
-                baseLayerFiles.map(async (filePath) =>
+                GEOJSON_FILES.map(async (filePath) =>
                 {
+                    // Synchronously check if the promise already exists
                     if (!(filePath.srcFile in geoJsonObjectMap))
                     {
+                        // Notice the 'async' keyword right before the function expression
                         geoJsonObjectMap[filePath.srcFile] = (async () => {
                             const fetchStart = performance.now()
                             const response = await fetch(filePath.srcFile)
@@ -1286,6 +1181,7 @@ const GeoJsonFullScreen = (
                         console.log(`Using cached or pending GeoJSON Promise for ${filePath.srcFile}`)
                     }
 
+                    // Safely await the promise here (inside the outer async map callback)
                     const payload = await geoJsonObjectMap[filePath.srcFile];
 
                     if (isMounted)
@@ -1308,36 +1204,32 @@ const GeoJsonFullScreen = (
             }
         }
 
-        if (baseLayerFiles.length > 0)
-        {
-            setIsLoadingMapData(true)
-            loadGeoJsonFiles()
-                .then(() =>
+        loadGeoJsonFiles()
+            .then(() =>
+            {
+                if (isMounted)
                 {
-                    if (isMounted)
-                    {
-                        setLoadError('')
-                        setIsLoadingMapData(false)
-                    }
-                })
-                .catch((error: unknown) =>
-                {
-                    if (!isMounted)
-                    {
-                        return
-                    }
-
+                    setLoadError('')
                     setIsLoadingMapData(false)
+                }
+            })
+            .catch((error: unknown) =>
+            {
+                if (!isMounted)
+                {
+                    return
+                }
 
-                    if (error instanceof Error)
-                    {
-                        setLoadError(error.message)
-                        return
-                    }
+                setIsLoadingMapData(false)
 
-                    setLoadError('Failed to load GeoJSON files.')
-                })
-        }
+                if (error instanceof Error)
+                {
+                    setLoadError(error.message)
+                    return
+                }
+
+                setLoadError('Failed to load GeoJSON files.')
+            })
 
         return () =>
         {
@@ -1740,8 +1632,8 @@ const GeoJsonFullScreen = (
                 {isLoadingMapData && (
                     <div className="geojson-loading">
                         <label htmlFor="geojson-loading-progress">Loading map data</label>
-                        <progress id="geojson-loading-progress" value={loadedLayerCount} max={Math.max(GEOJSON_FILES.filter(f => f.baseLayer).length, 1)} />
-                        <span aria-hidden="true">{loadedLayerCount} / {GEOJSON_FILES.filter(f => f.baseLayer).length}</span>
+                        <progress id="geojson-loading-progress" value={loadedLayerCount} max={GEOJSON_FILES.length} />
+                        <span aria-hidden="true">{loadedLayerCount} / {GEOJSON_FILES.length}</span>
                     </div>
                 )}
                 {loadError ? <div className="geojson-error-banner">{loadError}</div> : null}
